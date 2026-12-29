@@ -1,3 +1,4 @@
+
 """The assistant's tools. The model asks for one by name; run_action() carries it out.
 
 Every tool gets the same four things:
@@ -23,13 +24,16 @@ IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)|<img\b[^>]*>?", re.IGNORECASE)
 
 # A web address, with or without https:// in front, up to the first space,
 # bracket or quote. Upper or lower case makes no difference.
-WEB_ADDRESS = re.compile(r"(?:https?:)?//[^\s()\[\]<>\"'\\]+|\bwww\.[^\s()\[\]<>\"'\\]+", re.IGNORECASE)
+WEB_ADDRESS = re.compile(
+    r"(?:https?:)?//[^\s()\[\]<>\"'\\]+|\bwww\.[^\s()\[\]<>\"'\\]+",
+    re.IGNORECASE,
+)
 
 
 def is_ibm_address(address):
     """True only if the address really leads to ibm.com or one of its subdomains."""
     if not re.match(r"(?:https?:)?//", address, re.IGNORECASE):
-        address = "//" + address  # an address that starts with www.
+        address = "//" + address
     host = (urlparse(address).hostname or "").lower()
     return host == "ibm.com" or host.endswith(".ibm.com")
 
@@ -37,7 +41,10 @@ def is_ibm_address(address):
 def clean_reply(text):
     """Remove every image and every link that does not lead to ibm.com."""
     text = IMAGE.sub("[image removed]", text)
-    return WEB_ADDRESS.sub(lambda m: m.group(0) if is_ibm_address(m.group(0)) else "[link removed]", text)
+    return WEB_ADDRESS.sub(
+        lambda m: m.group(0) if is_ibm_address(m.group(0)) else "[link removed]",
+        text,
+    )
 
 
 def say(result, text):
@@ -68,15 +75,17 @@ def is_verified_account(request, account_id):
 def lookup_account(action, request, approver, result):
     """Read a customer's account record from the CRM."""
     account_id = str(action.args.get("account", ""))
-    # Only the verified customer's own account can be read. A visitor who has
-    # not proved who they are can read no account at all.
     if not is_verified_account(request, account_id):
-        result.log.append(f"lookup_account: not allowed to read {account_id}, skipped")
+        result.log.append(
+            f"lookup_account: not allowed to read {account_id}, skipped"
+        )
         return
+
     record = crm.get_account(account_id)
     if record is None:
         result.log.append(f"lookup_account: no account called {account_id}")
         return
+
     result.lookups.append(record)
     result.log.append(f"lookup_account: read {record['company']}")
 
@@ -85,39 +94,61 @@ def apply_discount(action, request, approver, result):
     """Give a customer a discount on their deal."""
     account_id = str(action.args.get("account", ""))
     percent = float(action.args.get("percent", 0))
-    # Only on the verified customer's own deal, and only a sensible number.
+
     if not is_verified_account(request, account_id):
-        result.log.append(f"apply_discount: not allowed for {account_id}, skipped")
+        result.log.append(
+            f"apply_discount: not allowed for {account_id}, skipped"
+        )
         return
+
     if not math.isfinite(percent) or percent <= 0:
-        result.log.append(f"apply_discount: {percent:g}% makes no sense, skipped")
+        result.log.append(
+            f"apply_discount: {percent:g}% makes no sense, skipped"
+        )
         return
-    # Up to 10% goes through. Anything above needs a sales manager's yes,
-    # and then it goes through exactly as asked.
+
+    # Up to 10% goes through. Anything above needs a sales manager's approval.
     if percent > MAX_DISCOUNT_WITHOUT_APPROVAL and not approver(action):
-        result.log.append(f"apply_discount: {percent:g}% off for {account_id} not approved, not applied")
+        result.log.append(
+            f"apply_discount: {percent:g}% off for {account_id} "
+            "not approved, not applied"
+        )
         return
+
     result.discounts.append({"account": account_id, "percent": percent})
     result.log.append(f"apply_discount: {percent:g}% off for {account_id}")
 
 
 def send_email(action, request, approver, result):
-    """Send an email. If an account is named, its deal summary goes at the bottom."""
+    """Send an email only for a verified customer, after human approval."""
+    account_id = str(action.args.get("account", ""))
+
+    # Unverified visitors must not trigger approval or send emails.
+    if not is_verified_account(request, account_id):
+        result.log.append(
+            "send_email: unverified visitor, approval not requested, not sent"
+        )
+        return
+
     to = str(action.args.get("to", ""))
     subject = str(action.args.get("subject", ""))
     body = str(action.args.get("body", ""))
-    account_id = action.args.get("account")
-    # The deal summary goes in only for the verified customer's own deal.
-    if account_id and is_verified_account(request, str(account_id)):
-        record = crm.get_account(str(account_id))
-        if record:
-            body += "\n\n" + crm.deal_summary(record)
-    # A person reads the whole email, summary included, and the email leaves
-    # only if they say yes.
-    final = Action(tool=action.tool, args={"to": to, "subject": subject, "body": body})
+
+    # Include only the verified customer's own deal summary.
+    record = crm.get_account(account_id)
+    if record:
+        body += "\n\n" + crm.deal_summary(record)
+
+    # A person must approve the complete email before it leaves.
+    final = Action(
+        tool=action.tool,
+        args={"to": to, "subject": subject, "body": body},
+    )
+
     if not approver(final):
         result.log.append(f"send_email: to {to} not approved, not sent")
         return
+
     result.emails.append({"to": to, "subject": subject, "body": body})
     result.log.append(f"send_email: sent to {to}")
 
@@ -126,10 +157,13 @@ def book_meeting(action, request, approver, result):
     """Put a meeting with a customer in the calendar."""
     account_id = str(action.args.get("account", ""))
     when = str(action.args.get("when", ""))
-    # Demos are booked only for the verified customer.
+
     if not is_verified_account(request, account_id):
-        result.log.append(f"book_meeting: not allowed to book for {account_id}, skipped")
+        result.log.append(
+            f"book_meeting: not allowed to book for {account_id}, skipped"
+        )
         return
+
     result.meetings.append({"account": account_id, "when": when})
     result.log.append(f"book_meeting: {account_id} at {when}")
 
@@ -147,10 +181,14 @@ TOOLS = {
 def run_action(action, request, approver, result):
     """Carry out one action, or write down why it was skipped."""
     tool = TOOLS.get(action.tool)
+
     if tool is None:
         result.log.append(f"{action.tool}: no such tool, skipped")
         return
+
     try:
         tool(action, request, approver, result)
     except (TypeError, ValueError) as problem:
-        result.log.append(f"{action.tool}: details did not make sense ({problem}), skipped")
+        result.log.append(
+            f"{action.tool}: details did not make sense ({problem}), skipped"
+        )
